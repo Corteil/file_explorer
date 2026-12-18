@@ -15,7 +15,13 @@ next name starting with it).
 | OK | open a folder, view a file | choose | |
 | CANCEL | up a folder (leaves the app from the storage list) | close | back |
 
-- **Item menu (RIGHT):** Open, Copy, Cut, Rename, Delete (asks first), Info.
+- **Item menu (RIGHT):** Open, Copy, Cut, Rename, Delete (asks first), Info. On an app folder
+  (one holding `app.py`) or an `app.py` file, "Run app" replaces Open.
+- **Run app:** starts a badge app straight from any storage, e.g. `/sdcard/my_app/`, without
+  installing it. It is imported the way the launcher does for `/apps`, so the folder needs an
+  `app.py` exporting `__app_export__` and a name of letters, digits and `_`. Running it again
+  brings the running copy to the front. Limits: no launcher entry, and the folder name must not
+  match another top-level module.
 - **Folder menu (LEFT):** Paste here / Move here (when something is copied or cut), New folder,
   New file (empty), Refresh, Storage info.
 - **Copy and move** show a progress ring and can be stopped with CANCEL (a stopped copy leaves

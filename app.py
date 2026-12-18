@@ -5,11 +5,12 @@ Keys (the six edge buttons, or a USB keyboard's arrows, Enter and Escape):
   UP / DOWN     move through the list (hold to repeat); a typed letter jumps to a name
   OK            open a folder, or view a file
   CANCEL        up one folder; on the storage list, leave the app
-  RIGHT         menu for the highlighted item (Open, Copy, Cut, Rename, Delete, Info)
+  RIGHT         menu for the highlighted item (Open or Run app, Copy, Cut, Rename, Delete, Info)
   LEFT          menu for this folder (Paste here, New folder, New file, Refresh, Storage info)
 
 License: MIT
 """
+import sys
 import time
 
 import app
@@ -18,6 +19,7 @@ from app_components.dialog import TextDialog
 from app_components.tokens import clear_background
 from events.input import Buttons, BUTTON_TYPES, ButtonDownEvent
 from system.eventbus import eventbus
+from system.scheduler.events import RequestForegroundPushEvent, RequestStartAppEvent, RequestStopAppEvent
 
 from . import fs, ui
 
@@ -69,6 +71,8 @@ class FileExplorer(app.App):
         self._toast_ms = 0
         self._tdlg = None
         self._tdlg_done = None
+        self._running = {}        # app folder -> the instance started from it
+        eventbus.on(RequestStopAppEvent, self._app_stopped, self)
         self._load(None)
         self.note("Menus: RIGHT, LEFT")
 
@@ -206,8 +210,11 @@ class FileExplorer(app.App):
             self._open_menu(name, [("Open", lambda: self._after(self._enter)),
                                    ("Info", lambda: self._info(e))])
             return
+        folder = fs.find_app(full)
+        first = ("Run app", lambda: self._after(lambda: self._run_app(folder))) if folder else \
+                ("Open", lambda: self._after(self._enter))   # OK still opens an app's folder
         self._open_menu(name, [
-            ("Open", lambda: self._after(self._enter)),
+            first,
             ("Copy", lambda: self._clip(full, "copy")),
             ("Cut", lambda: self._clip(full, "cut")),
             ("Rename", lambda: self._after(lambda: self._rename(e))),
@@ -238,6 +245,36 @@ class FileExplorer(app.App):
         self.clipboard = (full, mode)
         self._close_menu()
         self.note(("Copied " if mode == "copy" else "Cut ") + fs.basename(full))
+
+    # --- running apps from any storage (SD card, hexpansion drive) ---
+
+    def _app_stopped(self, event):
+        for folder in [f for f, a in self._running.items() if a is event.app]:
+            del self._running[folder]
+
+    def _run_app(self, folder):
+        """Import the app in folder (it needs an app.py exporting __app_export__) and start it,
+        the way the launcher does for apps in /apps. Running it again brings it to the front."""
+        running = self._running.get(folder)
+        if running is not None:
+            eventbus.emit(RequestForegroundPushEvent(running))
+            return
+        try:
+            where, name = fs.app_module(folder)
+            if where not in sys.path:
+                sys.path.append(where)   # kept: the app may import its own modules later
+            loaded = sys.modules.get(name)
+            path = getattr(loaded, "__file__", None)
+            if path is not None and not path.startswith(folder):
+                raise fs.FSError("Name clash: " + name)
+            module = __import__(name + ".app", None, None, ("__app_export__",))
+            instance = module.__app_export__()
+        except Exception as e:   # bad folder name, import or syntax error, no export
+            sys.print_exception(e)
+            self._fail(e)
+            return
+        self._running[folder] = instance
+        eventbus.emit(RequestStartAppEvent(instance, foreground=True))
 
     # --- actions ---
 

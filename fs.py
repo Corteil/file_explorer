@@ -63,6 +63,24 @@ def size_of(path):
     return os.stat(path)[6]
 
 
+# --- apps ---
+
+def find_app(path):
+    """The folder of the badge app at path: a folder holding app.py, or an app.py file's
+    folder. None if path is neither."""
+    if is_dir(path):
+        return path if exists(join(path, "app.py")) else None
+    return parent(path) if basename(path) == "app.py" else None
+
+
+def app_module(folder):
+    """(folder to add to sys.path, module name) for importing the app in folder as a package."""
+    name = basename(folder)
+    if not name.replace("_", "").isalnum() or name[0].isdigit():
+        raise FSError("Rename folder: letters, digits, _")
+    return parent(folder), name
+
+
 # --- storages ---
 
 def mounts():
