@@ -17,6 +17,9 @@ next name starting with it).
 
 - **Item menu (RIGHT):** Open, Copy, Cut, Rename, Delete (asks first), Info. On an app folder
   (one holding `app.py`) or an `app.py` file, "Run app" replaces Open.
+- **SD apps (LEFT on the storage list):** a launcher list of every app folder found on the SD
+  card or other non-flash storage, at its top level or in an `apps/` folder. OK runs the
+  highlighted app; CANCEL goes back to the storage list.
 - **Run app:** starts a badge app straight from any storage, e.g. `/sdcard/my_app/`, without
   installing it. It is imported the way the launcher does for `/apps`, so the folder needs an
   `app.py` exporting `__app_export__` and a name of letters, digits and `_`. Running it again

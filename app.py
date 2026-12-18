@@ -71,6 +71,7 @@ class FileExplorer(app.App):
         self._toast_ms = 0
         self._tdlg = None
         self._tdlg_done = None
+        self.apps_view = False    # showing the launcher list of apps found on the SD card
         self._running = {}        # app folder -> the instance started from it
         eventbus.on(RequestStopAppEvent, self._app_stopped, self)
         self._load(None)
@@ -135,6 +136,7 @@ class FileExplorer(app.App):
             self.note("Cannot read folder")
             return False
         self.path, self.entries, self.cur, self.top = path, entries, 0, 0
+        self.apps_view = False
         if select:
             for i, e in enumerate(entries):
                 if e[0] == select:
@@ -167,11 +169,24 @@ class FileExplorer(app.App):
     def _selected(self):
         return self.entries[self.cur] if self.entries else None
 
+    def _load_apps(self):
+        """Launcher list: every app folder on a non-flash storage (top level or in apps/)."""
+        if self.stores is None:
+            self.stores = fs.storages()
+        found = fs.find_apps([p for _label, p, _total, _free in self.stores if p != "/"])
+        if not found:
+            self.note("No apps on SD card")
+            return
+        self.entries = [(n, f, True, 0) for n, f in found]
+        self.path, self.cur, self.top, self.apps_view = "", 0, 0, True
+
     def _enter(self):
         e = self._selected()
         if e is None:
             return
-        if e[2]:
+        if self.apps_view:
+            self._run_app(e[1])
+        elif e[2]:
             self._load(e[1])
         else:
             self._open_file(e[1])
@@ -179,6 +194,8 @@ class FileExplorer(app.App):
     def _up(self):
         if self.path is None:
             self.minimise()
+        elif self.apps_view:
+            self._load(None)
         elif self.path in fs.mounts():   # the top of a storage
             name = "Flash" if self.path == "/" else self.path[1:]
             self._load(None, select=name)
@@ -186,7 +203,9 @@ class FileExplorer(app.App):
             self._load(fs.parent(self.path), select=fs.basename(self.path))
 
     def _reload(self, select=None):
-        if self.path is not None and not fs.exists(self.path):
+        if self.apps_view:
+            self._load(None)
+        elif self.path is not None and not fs.exists(self.path):
             self._load(None)
         else:
             self._load(self.path, select=select, refresh=self.path is None)
@@ -224,7 +243,8 @@ class FileExplorer(app.App):
 
     def _folder_menu(self):
         if self.path is None:
-            self._open_menu("Storage", [("Refresh", lambda: self._after(lambda: self._reload()))])
+            self._open_menu("Storage", [("SD apps", lambda: self._after(self._load_apps)),
+                                        ("Refresh", lambda: self._after(lambda: self._reload()))])
             return
         items = []
         if self.clipboard:
@@ -499,6 +519,8 @@ class FileExplorer(app.App):
                 self._move(step)
             elif b.pressed(BUTTON_TYPES["CONFIRM"]):
                 self._enter()
+            elif self.apps_view and (b.pressed(BUTTON_TYPES["RIGHT"]) or b.pressed(BUTTON_TYPES["LEFT"])):
+                pass   # the launcher list has no menus
             elif b.pressed(BUTTON_TYPES["RIGHT"]):
                 self._item_menu()
             elif b.pressed(BUTTON_TYPES["LEFT"]):
@@ -531,7 +553,7 @@ class FileExplorer(app.App):
         self.draw_overlays(ctx)
 
     def _draw_browse(self, ctx):
-        title = "Storage" if self.path is None else self.path
+        title = "Storage" if self.path is None else "SD apps" if self.apps_view else self.path
         ui.text(ctx, title, 0, -92, ui.ACCENT, ui.tiny_font_size, tail=14)
         if not self.entries:
             ui.text(ctx, "Empty folder", 0, -2, ui.MUTED)
@@ -561,6 +583,8 @@ class FileExplorer(app.App):
         if self.path is None:
             free = [s[3] for s in self.stores if s[1] == full]
             detail = "%s free of %s" % (fs.human(free[0]) if free else "?", fs.human(size))
+        elif self.apps_view:
+            detail = fs.parent(full)
         else:
             detail = "folder" if is_dir else fs.human(size)
         ui.text(ctx, detail, 0, 70, ui.MUTED, ui.tiny_font_size)

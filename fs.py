@@ -73,6 +73,23 @@ def find_app(path):
     return parent(path) if basename(path) == "app.py" else None
 
 
+def find_apps(roots):
+    """[(name, folder)] of app folders directly in each root or in its apps/ subfolder."""
+    out = []
+    for root in roots:
+        for base in (root, join(root, "apps")):
+            try:
+                entries = listdir(base)
+            except OSError:
+                continue
+            for name, d, _size in entries:
+                folder = join(base, name)
+                if d and exists(join(folder, "app.py")):
+                    out.append((name, folder))
+    out.sort(key=lambda a: a[0].lower())
+    return out
+
+
 def app_module(folder):
     """(folder to add to sys.path, module name) for importing the app in folder as a package."""
     name = basename(folder)
