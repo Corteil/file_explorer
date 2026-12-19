@@ -93,7 +93,9 @@ def find_apps(roots):
 def app_module(folder):
     """(folder to add to sys.path, module name) for importing the app in folder as a package."""
     name = basename(folder)
-    if not name.replace("_", "").isalnum() or name[0].isdigit():
+    # MicroPython's str has isalpha() and isdigit() but no isalnum()
+    if not name or name[0].isdigit() or \
+            not all(c == "_" or c.isalpha() or c.isdigit() for c in name):
         raise FSError("Rename folder: letters, digits, _")
     return parent(folder), name
 
