@@ -15,12 +15,28 @@ next name starting with it).
 | OK | open a folder, view a file | choose | |
 | CANCEL | up a folder (leaves the app from the storage list) | close | back |
 
-- **Item menu (RIGHT):** Open, Copy, Cut, Rename, Delete (asks first), Info.
+- **Item menu (RIGHT):** Open, Copy, Cut, Rename, Delete (asks first), Info. On an app folder
+  (one holding `app.py`) or an `app.py` file, "Run app" replaces Open.
+- **SD apps (LEFT on the storage list):** a launcher list of every app folder found on the SD
+  card or other non-flash storage, at its top level or in an `apps/` folder. OK runs the
+  highlighted app, RIGHT opens a menu (Run app, Move to badge, Info); CANCEL goes back to the
+  storage list.
+- **Run app:** starts a badge app straight from any storage, e.g. `/sdcard/my_app/`, without
+  installing it. It is imported the way the launcher does for `/apps`, so the folder needs an
+  `app.py` exporting `__app_export__` and a name of letters, digits and `_`. Running it again
+  brings the running copy to the front. Limits: no launcher entry, and the folder name must not
+  match another top-level module.
+- **Move to SD / Move to badge:** in the item menu of an app folder, and in the SD apps list's
+  menu (RIGHT there). An app in `/apps` moves to `apps/` on the SD card; an app on the SD card
+  moves into `/apps`, where the launcher shows it straight away. Taking an app off the badge
+  (Move to SD, or Delete on an app in `/apps`) asks "Reset badge now?", as the app store does
+  after an uninstall, because the app may still be loaded. File Explorer can't move itself.
 - **Folder menu (LEFT):** Paste here / Move here (when something is copied or cut), New folder,
   New file (empty), Refresh, Storage info.
 - **Copy and move** show a progress ring and can be stopped with CANCEL (a stopped copy leaves
   the part already written). Moving inside one storage is an instant rename; between flash and
   SD it copies and then deletes. Pasting a name that already exists makes `name (2).ext`.
+- **Long names** are shortened with `..`; the highlighted one scrolls to its end and back.
 - **Viewing:** text files show the first 4 KB wrapped to the screen; anything else shows as hex.
 - Storages are the badge flash and any mount of 256 KB or more, so the SD card (`/sdcard`) shows
   up and the tiny hexpansion EEPROM mounts do not.

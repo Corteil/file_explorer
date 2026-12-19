@@ -5,11 +5,13 @@ Keys (the six edge buttons, or a USB keyboard's arrows, Enter and Escape):
   UP / DOWN     move through the list (hold to repeat); a typed letter jumps to a name
   OK            open a folder, or view a file
   CANCEL        up one folder; on the storage list, leave the app
-  RIGHT         menu for the highlighted item (Open, Copy, Cut, Rename, Delete, Info)
+  RIGHT         menu for the highlighted item (Open or Run app, Move to SD / to badge for
+                apps, Copy, Cut, Rename, Delete, Info)
   LEFT          menu for this folder (Paste here, New folder, New file, Refresh, Storage info)
 
 License: MIT
 """
+import sys
 import time
 
 import app
@@ -18,6 +20,7 @@ from app_components.dialog import TextDialog
 from app_components.tokens import clear_background
 from events.input import Buttons, BUTTON_TYPES, ButtonDownEvent
 from system.eventbus import eventbus
+from system.scheduler.events import RequestForegroundPushEvent, RequestStartAppEvent, RequestStopAppEvent
 
 from . import fs, ui
 
@@ -25,6 +28,14 @@ try:
     from events.keyboard import KEYBOARD_BUTTONS
 except ImportError:
     KEYBOARD_BUTTONS = {}
+
+try:   # tells the launcher to look at /apps again, as the app store does after an install
+    from system.launcher.events import InstallNotificationEvent
+except ImportError:
+    InstallNotificationEvent = None
+
+# File Explorer's own folder, which it can't move (the badge gives __file__ without the "/")
+MY_FOLDER = fs.parent("/" + globals().get("__file__", "apps/file_explorer/app.py").lstrip("/"))
 
 ROWS = 5
 ROW_H = 24
@@ -65,10 +76,15 @@ class FileExplorer(app.App):
         self.view_size = 0
         self.info_lines = []
         self._held = 0
+        self._scroll_ms = 0       # how long the highlighted row has been highlighted
+        self._scroll_key = None
         self._toast = ""
         self._toast_ms = 0
         self._tdlg = None
         self._tdlg_done = None
+        self.apps_view = False    # showing the launcher list of apps found on the SD card
+        self._running = {}        # app folder -> the instance started from it
+        eventbus.on(RequestStopAppEvent, self._app_stopped, self)
         self._load(None)
         self.note("Menus: RIGHT, LEFT")
 
@@ -131,6 +147,7 @@ class FileExplorer(app.App):
             self.note("Cannot read folder")
             return False
         self.path, self.entries, self.cur, self.top = path, entries, 0, 0
+        self.apps_view = False
         if select:
             for i, e in enumerate(entries):
                 if e[0] == select:
@@ -163,11 +180,24 @@ class FileExplorer(app.App):
     def _selected(self):
         return self.entries[self.cur] if self.entries else None
 
+    def _load_apps(self):
+        """Launcher list: every app folder on a non-flash storage (top level or in apps/)."""
+        if self.stores is None:
+            self.stores = fs.storages()
+        found = fs.find_apps([p for _label, p, _total, _free in self.stores if p != "/"])
+        if not found:
+            self.note("No apps on SD card")
+            return
+        self.entries = [(n, f, True, 0) for n, f in found]
+        self.path, self.cur, self.top, self.apps_view = "", 0, 0, True
+
     def _enter(self):
         e = self._selected()
         if e is None:
             return
-        if e[2]:
+        if self.apps_view:
+            self._run_app(e[1])
+        elif e[2]:
             self._load(e[1])
         else:
             self._open_file(e[1])
@@ -175,6 +205,8 @@ class FileExplorer(app.App):
     def _up(self):
         if self.path is None:
             self.minimise()
+        elif self.apps_view:
+            self._load(None)
         elif self.path in fs.mounts():   # the top of a storage
             name = "Flash" if self.path == "/" else self.path[1:]
             self._load(None, select=name)
@@ -182,7 +214,9 @@ class FileExplorer(app.App):
             self._load(fs.parent(self.path), select=fs.basename(self.path))
 
     def _reload(self, select=None):
-        if self.path is not None and not fs.exists(self.path):
+        if self.apps_view:
+            self._load(None)
+        elif self.path is not None and not fs.exists(self.path):
             self._load(None)
         else:
             self._load(self.path, select=select, refresh=self.path is None)
@@ -206,8 +240,11 @@ class FileExplorer(app.App):
             self._open_menu(name, [("Open", lambda: self._after(self._enter)),
                                    ("Info", lambda: self._info(e))])
             return
-        self._open_menu(name, [
-            ("Open", lambda: self._after(self._enter)),
+        folder = fs.find_app(full)
+        first = ("Run app", lambda: self._after(lambda: self._run_app(folder))) if folder else \
+                ("Open", lambda: self._after(self._enter))   # OK still opens an app's folder
+        move = self._app_move_item(folder) if folder else None
+        self._open_menu(name, [first] + ([move] if move else []) + [
             ("Copy", lambda: self._clip(full, "copy")),
             ("Cut", lambda: self._clip(full, "cut")),
             ("Rename", lambda: self._after(lambda: self._rename(e))),
@@ -215,9 +252,19 @@ class FileExplorer(app.App):
             ("Info", lambda: self._info(e)),
         ])
 
+    def _apps_menu(self):
+        """RIGHT in the SD apps list."""
+        e = self._selected()
+        if e is None:
+            return
+        move = self._app_move_item(e[1])
+        self._open_menu(e[0], [("Run app", lambda: self._after(lambda: self._run_app(e[1])))]
+                        + ([move] if move else []) + [("Info", lambda: self._info(e))])
+
     def _folder_menu(self):
         if self.path is None:
-            self._open_menu("Storage", [("Refresh", lambda: self._after(lambda: self._reload()))])
+            self._open_menu("Storage", [("SD apps", lambda: self._after(self._load_apps)),
+                                        ("Refresh", lambda: self._after(lambda: self._reload()))])
             return
         items = []
         if self.clipboard:
@@ -238,6 +285,99 @@ class FileExplorer(app.App):
         self.clipboard = (full, mode)
         self._close_menu()
         self.note(("Copied " if mode == "copy" else "Cut ") + fs.basename(full))
+
+    # --- running apps from any storage (SD card, hexpansion drive) ---
+
+    def _app_stopped(self, event):
+        for folder in [f for f, a in self._running.items() if a is event.app]:
+            del self._running[folder]
+
+    def _run_app(self, folder):
+        """Import the app in folder (it needs an app.py exporting __app_export__) and start it,
+        the way the launcher does for apps in /apps. Running it again brings it to the front."""
+        running = self._running.get(folder)
+        if running is not None:
+            eventbus.emit(RequestForegroundPushEvent(running))
+            return
+        try:
+            where, name = fs.app_module(folder)
+            if where not in sys.path:
+                sys.path.append(where)   # kept: the app may import its own modules later
+            loaded = sys.modules.get(name)
+            path = getattr(loaded, "__file__", None)
+            if path is not None and not path.startswith(folder):
+                raise fs.FSError("Name clash: " + name)
+            module = __import__(name + ".app", None, None, ("__app_export__",))
+            instance = module.__app_export__()
+        except Exception as e:   # bad folder name, import or syntax error, no export
+            sys.print_exception(e)
+            self._fail(e)
+            return
+        self._running[folder] = instance
+        eventbus.emit(RequestStartAppEvent(instance, foreground=True))
+
+    # --- moving apps between the badge (/apps) and the SD card ---
+
+    def _app_move_item(self, folder):
+        """The menu item that moves the app in folder to the SD card or onto the badge."""
+        if folder == MY_FOLDER:
+            return None
+        if self.stores is None:
+            self.stores = fs.storages()
+        sd = [p for _label, p, _total, _free in self.stores if p != "/"]
+        target = fs.app_move_target(folder, sd[0] if sd else None)
+        if target is None:
+            return None
+        label, dst = target
+        return (label, lambda: self._confirm_app_move(folder, dst, label))
+
+    def _confirm_app_move(self, folder, dst, label):
+        yes = "Yes, to SD" if label == "Move to SD" else "Yes, to badge"
+        self._open_menu("Move %s?" % fs.basename(folder), [
+            ("No", self._close_menu),
+            (yes, lambda: self._after(lambda: self._move_app(folder, dst)))])
+
+    def _move_app(self, folder, dst):
+        name = fs.basename(folder)
+        to_sd = fs.mount_of(dst) != "/"
+        try:
+            if fs.exists(dst):
+                raise fs.FSError(("Already on SD: " if to_sd else "Already installed: ") + name)
+            if not to_sd:
+                fs.app_module(folder)   # the launcher imports it as apps.<name>
+            if not fs.exists(fs.parent(dst)):
+                fs.mkdir(fs.parent(dst))
+        except fs.FSError as err:
+            self._fail(err)
+            return
+        self._running.pop(folder, None)   # a copy run from the SD card keeps running
+
+        def then():
+            if self.clipboard and (self.clipboard[0] + "/").startswith(folder + "/"):
+                self.clipboard = None
+            if self.apps_view:
+                self._load(None)
+                self._load_apps()
+            else:
+                self._reload(select=name)
+            self._launcher_changed(name, removed=to_sd)
+        self._start_job(fs.move(folder, dst), "Moving " + name, then)
+
+    def _launcher_changed(self, name, removed):
+        """After an app is added to or removed from /apps: refresh the launcher's list. An
+        app taken away may still be loaded, so offer a reset, as the app store does."""
+        if InstallNotificationEvent is not None:
+            eventbus.emit(InstallNotificationEvent())
+        if removed or InstallNotificationEvent is None:
+            self._open_menu("Reset badge now?", [
+                ("Later", lambda: self._after(lambda: self.note("Reset later to finish"))),
+                ("Reset now", self._reset_badge)])
+        else:
+            self.note(name + " is in the launcher")
+
+    def _reset_badge(self):
+        import machine
+        machine.reset()
 
     # --- actions ---
 
@@ -275,11 +415,15 @@ class FileExplorer(app.App):
                                               ("Yes, delete", lambda: self._after(lambda: self._delete(e)))])
 
     def _delete(self, e):
+        app_removed = e[2] and fs.is_installed_app(e[1]) and fs.find_app(e[1]) is not None
+
         def then():
             if self.clipboard and self.clipboard[0] == e[1]:
                 self.clipboard = None
             self._reload()
             self.note("Deleted " + e[0])
+            if app_removed:
+                self._launcher_changed(e[0], removed=True)
         self._start_job(fs.delete(e[1]), "Deleting " + e[0], then)
 
     def _paste(self):
@@ -422,6 +566,11 @@ class FileExplorer(app.App):
     def update(self, delta):
         if self._toast_ms > 0:
             self._toast_ms -= delta
+        key = (self.path, self.cur, self.apps_view, len(self.entries))
+        if key != self._scroll_key:   # a new row is highlighted: start its scroll again
+            self._scroll_key, self._scroll_ms = key, 0
+        else:
+            self._scroll_ms += delta
         if self._tdlg is not None:   # the dialog owns the buttons
             return
         b = self.buttons
@@ -462,6 +611,10 @@ class FileExplorer(app.App):
                 self._move(step)
             elif b.pressed(BUTTON_TYPES["CONFIRM"]):
                 self._enter()
+            elif self.apps_view and b.pressed(BUTTON_TYPES["RIGHT"]):
+                self._apps_menu()
+            elif self.apps_view and b.pressed(BUTTON_TYPES["LEFT"]):
+                pass   # no folder menu in the launcher list
             elif b.pressed(BUTTON_TYPES["RIGHT"]):
                 self._item_menu()
             elif b.pressed(BUTTON_TYPES["LEFT"]):
@@ -494,7 +647,7 @@ class FileExplorer(app.App):
         self.draw_overlays(ctx)
 
     def _draw_browse(self, ctx):
-        title = "Storage" if self.path is None else self.path
+        title = "Storage" if self.path is None else "SD apps" if self.apps_view else self.path
         ui.text(ctx, title, 0, -92, ui.ACCENT, ui.tiny_font_size, tail=14)
         if not self.entries:
             ui.text(ctx, "Empty folder", 0, -2, ui.MUTED)
@@ -513,7 +666,11 @@ class FileExplorer(app.App):
             else:
                 ui.file(ctx, -84, y, 6)
             colour = ui.FOLDER if is_dir else ui.TEXT
-            ui.text(ctx, name + ("/" if is_dir and self.path is not None else ""), -68, y, colour, align="l", tail=0 if is_dir else 7)
+            label = name + ("/" if is_dir and self.path is not None else "")
+            if i == self.cur and self.mode == "browse":   # the whole name, scrolling if long
+                ui.marquee(ctx, label, -68, y, self._scroll_ms, colour)
+            else:
+                ui.text(ctx, label, -68, y, colour, align="l", tail=0 if is_dir else 7)
         self._draw_footer(ctx)
 
     def _draw_footer(self, ctx):
@@ -524,6 +681,8 @@ class FileExplorer(app.App):
         if self.path is None:
             free = [s[3] for s in self.stores if s[1] == full]
             detail = "%s free of %s" % (fs.human(free[0]) if free else "?", fs.human(size))
+        elif self.apps_view:
+            detail = fs.parent(full)
         else:
             detail = "folder" if is_dir else fs.human(size)
         ui.text(ctx, detail, 0, 70, ui.MUTED, ui.tiny_font_size)
@@ -538,10 +697,11 @@ class FileExplorer(app.App):
     def _draw_menu(self, ctx):
         self._panel(ctx)
         ui.text(ctx, self.menu_title, 0, -57, ui.ACCENT, ui.tiny_font_size, tail=6)
+        step = 22 if len(self.menu_items) <= 6 else 19   # 7 items still fit the panel
         for i, (label, _fn) in enumerate(self.menu_items):
-            y = -34 + i * 22
+            y = -34 + i * step
             if i == self.menu_cur:
-                ctx.rgb(*ui.DIM).rectangle(-70, y - 10, 140, 20).fill()
+                ctx.rgb(*ui.DIM).rectangle(-70, y - step // 2 + 1, 140, step - 2).fill()
             ui.text(ctx, label, 0, y, ui.TEXT if i == self.menu_cur else ui.MUTED, ui.tiny_font_size)
 
     def _draw_info(self, ctx):

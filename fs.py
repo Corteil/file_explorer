@@ -63,6 +63,59 @@ def size_of(path):
     return os.stat(path)[6]
 
 
+# --- apps ---
+
+def find_app(path):
+    """The folder of the badge app at path: a folder holding app.py, or an app.py file's
+    folder. None if path is neither."""
+    if is_dir(path):
+        return path if exists(join(path, "app.py")) else None
+    return parent(path) if basename(path) == "app.py" else None
+
+
+def find_apps(roots):
+    """[(name, folder)] of app folders directly in each root or in its apps/ subfolder."""
+    out = []
+    for root in roots:
+        for base in (root, join(root, "apps")):
+            try:
+                entries = listdir(base)
+            except OSError:
+                continue
+            for name, d, _size in entries:
+                folder = join(base, name)
+                if d and exists(join(folder, "app.py")):
+                    out.append((name, folder))
+    out.sort(key=lambda a: a[0].lower())
+    return out
+
+
+def app_module(folder):
+    """(folder to add to sys.path, module name) for importing the app in folder as a package."""
+    name = basename(folder)
+    # MicroPython's str has isalpha() and isdigit() but no isalnum()
+    if not name or name[0].isdigit() or \
+            not all(c == "_" or c.isalpha() or c.isdigit() for c in name):
+        raise FSError("Rename folder: letters, digits, _")
+    return parent(folder), name
+
+
+def is_installed_app(folder):
+    """True for an app the launcher lists: a folder directly in /apps on the flash."""
+    return parent(folder) == "/apps" and mount_of(folder) == "/"
+
+
+def app_move_target(folder, sd):
+    """(label, destination) for moving the app in folder between the badge's /apps and the
+    apps/ folder of the storage sd, or None if it can't go either way."""
+    name = basename(folder)
+    if is_installed_app(folder):
+        return ("Move to SD", join(join(sd, "apps"), name)) if sd else None
+    if mount_of(folder) != "/":
+        return "Move to badge", join("/apps", name)
+    return None
+
+
 # --- storages ---
 
 def mounts():
