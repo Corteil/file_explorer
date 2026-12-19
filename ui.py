@@ -53,6 +53,35 @@ def text(ctx, s, x, y, rgb=TEXT, size=None, align="c", tail=0):
     ctx.rgb(*rgb).move_to(x, y).text(s)
 
 
+SCROLL_PX_PER_S = 40
+SCROLL_PAUSE_MS = 1000   # still at the start and at the end of each pass
+
+
+def marquee(ctx, s, x, y, ms, rgb=TEXT, size=None):
+    """Left-aligned text from x that scrolls sideways when it is too wide for the round edge:
+    it waits, slides to show the end, waits, slides back to the start, and so on.
+    ms = time since it was shown."""
+    ctx.font_size = size or small_font_size
+    ctx.text_align = ctx.LEFT
+    ctx.text_baseline = ctx.MIDDLE
+    avail = _chord(y, ctx.font_size) / 2 - x
+    over = ctx.text_width(s) - avail
+    if over <= 0:
+        ctx.rgb(*rgb).move_to(x, y).text(s)
+        return
+    slide = int(over * 1000 / SCROLL_PX_PER_S)
+    half = slide + SCROLL_PAUSE_MS     # half a pause, the slide, half a pause
+    t = ms % (2 * half)
+    if t >= half:                      # second half: the same again, end to start
+        t = 2 * half - t
+    shift = max(0, min(over, over * (t - SCROLL_PAUSE_MS // 2) / slide))
+    ctx.save()
+    ctx.rectangle(x, y - ctx.font_size, avail, 2 * ctx.font_size)
+    ctx.clip()
+    ctx.rgb(*rgb).move_to(x - shift, y).text(s)
+    ctx.restore()
+
+
 def bar(ctx, x, y, w, h, frac, rgb):
     frac = max(0.0, min(1.0, frac))
     ctx.rgb(*DIM).rectangle(x, y, w, h).fill()

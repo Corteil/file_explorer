@@ -100,6 +100,22 @@ def app_module(folder):
     return parent(folder), name
 
 
+def is_installed_app(folder):
+    """True for an app the launcher lists: a folder directly in /apps on the flash."""
+    return parent(folder) == "/apps" and mount_of(folder) == "/"
+
+
+def app_move_target(folder, sd):
+    """(label, destination) for moving the app in folder between the badge's /apps and the
+    apps/ folder of the storage sd, or None if it can't go either way."""
+    name = basename(folder)
+    if is_installed_app(folder):
+        return ("Move to SD", join(join(sd, "apps"), name)) if sd else None
+    if mount_of(folder) != "/":
+        return "Move to badge", join("/apps", name)
+    return None
+
+
 # --- storages ---
 
 def mounts():
