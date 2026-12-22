@@ -31,8 +31,10 @@ next name starting with it).
   moves into `/apps`, where the launcher shows it straight away. Taking an app off the badge
   (Move to SD, or Delete on an app in `/apps`) asks "Reset badge now?", as the app store does
   after an uninstall, because the app may still be loaded. File Explorer can't move itself.
-- **Folder menu (LEFT):** Paste here / Move here (when something is copied or cut), New folder,
-  New file (empty), Refresh, Storage info.
+- **Paste here / Move here:** at the top of the RIGHT menu once something is copied or cut. It
+  pastes into the folder you are in; on the storage list it pastes into that storage's top
+  folder, and in an empty folder RIGHT opens a menu with just this line.
+- **Folder menu (LEFT):** New folder, New file (empty), Refresh, Storage info.
 - **Copy and move** show a progress ring and can be stopped with CANCEL (a stopped copy leaves
   the part already written). Moving inside one storage is an instant rename; between flash and
   SD it copies and then deletes. Pasting a name that already exists makes `name (2).ext`.
