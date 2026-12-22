@@ -5,9 +5,10 @@ Keys (the six edge buttons, or a USB keyboard's arrows, Enter and Escape):
   UP / DOWN     move through the list (hold to repeat); a typed letter jumps to a name
   OK            open a folder, or view a file
   CANCEL        up one folder; on the storage list, leave the app
-  RIGHT         menu for the highlighted item (Open or Run app, Move to SD / to badge for
-                apps, Copy, Cut, Rename, Delete, Info)
-  LEFT          menu for this folder (Paste here, New folder, New file, Refresh, Storage info)
+  RIGHT         menu for the highlighted item (Paste here / Move here when something is
+                copied or cut, Open or Run app, Move to SD / to badge for apps, Copy, Cut,
+                Rename, Delete, Info)
+  LEFT          menu for this folder (New folder, New file, Refresh, Storage info)
 
 License: MIT
 """
@@ -231,20 +232,33 @@ class FileExplorer(app.App):
         self.mode = "browse"
         self.buttons.clear()
 
+    def _paste_item(self, folder):
+        """The menu line that pastes the clipboard into folder, or None."""
+        if not self.clipboard:
+            return None
+        verb = "Paste" if self.clipboard[1] == "copy" else "Move"
+        return (verb + " here", lambda: self._after(lambda: self._paste(folder)))
+
     def _item_menu(self):
         e = self._selected()
         if e is None:
+            paste = self._paste_item(self.path) if self.path else None
+            if paste:   # an empty folder: pasting is the only thing to do
+                self._open_menu(fs.basename(self.path), [paste])
             return
         name, full, is_dir, _size = e
-        if self.path is None:
-            self._open_menu(name, [("Open", lambda: self._after(self._enter)),
-                                   ("Info", lambda: self._info(e))])
+        if self.path is None:   # a storage: paste goes into its top folder
+            paste = self._paste_item(full)
+            self._open_menu(name, ([paste] if paste else []) + [
+                ("Open", lambda: self._after(self._enter)),
+                ("Info", lambda: self._info(e))])
             return
+        paste = self._paste_item(self.path)
         folder = fs.find_app(full)
         first = ("Run app", lambda: self._after(lambda: self._run_app(folder))) if folder else \
                 ("Open", lambda: self._after(self._enter))   # OK still opens an app's folder
         move = self._app_move_item(folder) if folder else None
-        self._open_menu(name, [first] + ([move] if move else []) + [
+        self._open_menu(name, ([paste] if paste else []) + [first] + ([move] if move else []) + [
             ("Copy", lambda: self._clip(full, "copy")),
             ("Cut", lambda: self._clip(full, "cut")),
             ("Rename", lambda: self._after(lambda: self._rename(e))),
@@ -266,11 +280,7 @@ class FileExplorer(app.App):
             self._open_menu("Storage", [("SD apps", lambda: self._after(self._load_apps)),
                                         ("Refresh", lambda: self._after(lambda: self._reload()))])
             return
-        items = []
-        if self.clipboard:
-            verb = "Paste" if self.clipboard[1] == "copy" else "Move"
-            items.append((verb + " here", lambda: self._after(self._paste)))
-        items += [("New folder", lambda: self._after(self._new_folder)),
+        items = [("New folder", lambda: self._after(self._new_folder)),
                   ("New file", lambda: self._after(self._new_file)),
                   ("Refresh", lambda: self._after(lambda: self._reload())),
                   ("Storage info", self._storage_info)]
@@ -426,7 +436,7 @@ class FileExplorer(app.App):
                 self._launcher_changed(e[0], removed=True)
         self._start_job(fs.delete(e[1]), "Deleting " + e[0], then)
 
-    def _paste(self):
+    def _paste(self, folder):
         if not self.clipboard:
             self.note("Nothing to paste")
             return
@@ -435,11 +445,11 @@ class FileExplorer(app.App):
             self.clipboard = None
             self.note("Item no longer exists")
             return
-        if mode == "cut" and fs.parent(src) == self.path:
+        if mode == "cut" and fs.parent(src) == folder:
             self.note("Already in this folder")
             return
         try:
-            dst = fs.unique(fs.join(self.path, fs.basename(src)))
+            dst = fs.unique(fs.join(folder, fs.basename(src)))
         except fs.FSError as err:
             self._fail(err)
             return
