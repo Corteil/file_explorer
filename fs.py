@@ -10,8 +10,15 @@ try:
     import vfs
 except ImportError:  # off the badge
     vfs = None
+try:
+    import gc
+except ImportError:
+    gc = None
 
-CHUNK = 2048
+CHUNK = 2048              # smallest copy buffer
+CHUNKS = (32768, 8192)    # bigger buffers, used when there is memory to spare: between two
+                          # cards on one bus each piece costs a bus switch (2 KB: 62 KB/s,
+                          # 8 KB: 144 KB/s, 32 KB: 164 KB/s on the dual SD hexpansion)
 MIN_STORAGE = 256 << 10   # smaller mounts (hexpansion EEPROMs, ~8 KB) are not storage
 S_IFDIR = 0x4000
 SPACE_MARGIN = 16384      # free space to leave on the filesystem
@@ -158,6 +165,26 @@ def free_space(path):
     return v[1] * v[3]
 
 
+def copy_buffer():
+    """The biggest copy buffer that leaves plenty of memory free (4x its size)."""
+    if gc is not None:
+        gc.collect()
+        free = gc.mem_free() if hasattr(gc, "mem_free") else 1 << 30
+        for size in CHUNKS:
+            if free > size * 4:
+                try:
+                    return bytearray(size)
+                except MemoryError:
+                    pass
+    return bytearray(CHUNK)
+
+
+def no_space(path, need, free):
+    where = mount_of(path)
+    name = "Flash" if where == "/" else where[1:]
+    return FSError("%s: needs %s, %s free" % (name, human(need), human(free)))
+
+
 # --- listing ---
 
 def listdir(path):
@@ -278,11 +305,15 @@ def copy(src, dst):
         raise FSError("Cannot copy into itself")
     items = walk(src)
     total = sum(s for _r, d, s in items if not d)
+    where = dst if exists(parent(dst)) else "/"
     try:
-        if total + SPACE_MARGIN > free_space(dst if exists(parent(dst)) else "/"):
-            raise FSError("Not enough space")
+        free = free_space(where)
     except OSError:
-        pass
+        free = None
+    if free is not None and total + SPACE_MARGIN > free:
+        raise no_space(where, total + SPACE_MARGIN, free)
+    buf = copy_buffer()
+    mv = memoryview(buf)
     done = 0
     yield 0, max(total, 1)
     for rel, d, _size in items:
@@ -294,11 +325,11 @@ def copy(src, dst):
                 continue
             with open(s, "rb") as fi, open(t, "wb") as fo:
                 while True:
-                    buf = fi.read(CHUNK)
-                    if not buf:
+                    n = fi.readinto(buf)
+                    if not n:
                         break
-                    fo.write(buf)
-                    done += len(buf)
+                    fo.write(mv[:n])
+                    done += n
                     yield done, max(total, 1)
         except OSError:
             raise FSError("Copy failed at " + basename(s))
