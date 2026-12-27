@@ -7,7 +7,7 @@ Keys (the six edge buttons, or a USB keyboard's arrows, Enter and Escape):
   CANCEL        up one folder; on the storage list, leave the app
   RIGHT         menu for the highlighted item (Paste here / Move here when something is
                 copied or cut, Open or Run app, Move to SD / to badge for apps, Copy, Cut,
-                Rename, Delete, Info)
+                Rename, Delete, Info); for an SD card, Name card
   LEFT          menu for this folder (New folder, New file, Refresh, Storage info)
 
 License: MIT
@@ -23,12 +23,17 @@ from events.input import Buttons, BUTTON_TYPES, ButtonDownEvent
 from system.eventbus import eventbus
 from system.scheduler.events import RequestForegroundPushEvent, RequestStartAppEvent, RequestStopAppEvent
 
-from . import fs, ui
+from . import fs, label, ui
 
 try:
     from events.keyboard import KEYBOARD_BUTTONS
 except ImportError:
     KEYBOARD_BUTTONS = {}
+
+try:
+    from system.scheduler import scheduler
+except ImportError:
+    scheduler = None
 
 try:   # tells the launcher to look at /apps again, as the app store does after an install
     from system.launcher.events import InstallNotificationEvent
@@ -44,6 +49,7 @@ ROW_Y0 = -50
 TOAST_MS = 2500
 HOLD_MS = 400      # how long UP/DOWN is held before it repeats
 REPEAT_MS = 70
+AWAY_MS = 1500     # this long without an update: another app was in front
 LOOK_MS = 500      # how often to look for a card that was mounted or removed
 JOB_SLICE_MS = 40  # how long a copy/delete works per frame before drawing again
 VIEW_LINES = 6
@@ -63,7 +69,9 @@ class FileExplorer(app.App):
         self.top = 0
         self.stores = None        # cached fs.storages(): the flash's statvfs is slow
         self.mounted = None       # fs.mounts() when that was read
+        self.labels = {}          # storage path -> the card's name, if it has one
         self._look_ms = 0
+        self._updated = time.ticks_ms()
         self.clipboard = None     # (path, "copy" | "cut")
         self.menu_title = ""
         self.menu_items = []      # (label, function)
@@ -145,12 +153,28 @@ class FileExplorer(app.App):
             self.stores = fs.storages()
         elif now != self.mounted:
             self.stores = fs.storages([s for s in self.stores if s[1] == "/"])
+        else:
+            return self.stores
         self.mounted = now
+        self.labels = {}
+        for _label, p, _total, _free in self.stores:
+            dev = label.device(p, self._apps()) if p != "/" else None
+            name = label.read(dev) if dev else ""
+            if name:
+                self.labels[p] = name
         return self.stores
+
+    def _apps(self):
+        return scheduler.apps if scheduler else ()
 
     def _look_for_cards(self):
         """Cards can come and go while this is open: the SD drivers mount them by themselves,
         and USB Drive takes them away for a while."""
+        now = time.ticks_ms()
+        away = time.ticks_diff(now, self._updated) > AWAY_MS
+        self._updated = now
+        if away:                  # a computer may have renamed or filled the cards meanwhile
+            self.mounted = None
         if fs.mounts() == self.mounted:
             return
         e = self._selected()
@@ -277,7 +301,8 @@ class FileExplorer(app.App):
         if self.path is None:   # a storage: paste goes into its top folder
             paste = self._paste_item(full)
             self._open_menu(name, ([paste] if paste else []) + [
-                ("Open", lambda: self._after(self._enter)),
+                ("Open", lambda: self._after(self._enter))] + ([
+                ("Name card", lambda: self._after(lambda: self._name_card(full)))] if full != "/" else []) + [
                 ("Info", lambda: self._info(e))])
             return
         paste = self._paste_item(self.path)
@@ -424,6 +449,19 @@ class FileExplorer(app.App):
                 self._fail(err)
         self.ask_text("Rename", e[0], done)
 
+    def _name_card(self, path):
+        def done(text):
+            try:
+                name = label.rename(path, text, self._apps())
+            except (OSError, ValueError) as err:
+                self._fail(err)
+                return
+            self.mounted = None
+            self._storages()
+            self._load(None, select=path[1:])
+            self.note("Named " + name if name else "Name removed")
+        self.ask_text("Card name", self.labels.get(path, ""), done)
+
     def _new_folder(self):
         def done(text):
             try:
@@ -494,6 +532,8 @@ class FileExplorer(app.App):
         try:
             if self.path is None:
                 free = [s for s in self.stores if s[1] == full][0][3]
+                if full in self.labels:
+                    lines.insert(1, self.labels[full])
                 lines += ["Size " + fs.human(size), "Free " + fs.human(free)]
             elif is_dir:
                 lines.append("%d items" % len(fs.listdir(full)))
@@ -705,11 +745,13 @@ class FileExplorer(app.App):
             else:
                 ui.file(ctx, -84, y, 6)
             colour = ui.FOLDER if is_dir else ui.TEXT
-            label = name + ("/" if is_dir and self.path is not None else "")
+            row = name + ("/" if is_dir and self.path is not None else "")
+            if self.path is None and full in self.labels:
+                row += "  " + self.labels[full]
             if i == self.cur and self.mode == "browse":   # the whole name, scrolling if long
-                ui.marquee(ctx, label, -68, y, self._scroll_ms, colour)
+                ui.marquee(ctx, row, -68, y, self._scroll_ms, colour)
             else:
-                ui.text(ctx, label, -68, y, colour, align="l", tail=0 if is_dir else 7)
+                ui.text(ctx, row, -68, y, colour, align="l", tail=0 if is_dir else 7)
         self._draw_footer(ctx)
 
     def _draw_footer(self, ctx):

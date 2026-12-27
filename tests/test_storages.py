@@ -43,7 +43,12 @@ pkg.__path__ = [ROOT]
 sys.modules["fe"] = pkg
 mod("fe.ui")
 sys.modules["fe"].ui = sys.modules["fe.ui"]
-from fe import app, fs  # noqa: E402
+CLOCK = [0]
+mod("vfs", mount=lambda: [])
+mod("machine", SDCard=type("SDCard", (), {}))
+app_time = types.SimpleNamespace(ticks_ms=lambda: CLOCK[0], ticks_diff=lambda a, b: a - b)
+from fe import app, fs, label  # noqa: E402
+app.time = app_time
 
 MB = 1 << 20
 SIZE = {"/": 8 * MB, "/hexpansion_6": 8192, "/sdcard": 4000 * MB, "/sdcard_1": 4000 * MB, "/sdcard_2": 16000 * MB}
@@ -75,6 +80,7 @@ def names(a):
 
 
 def wait(a):
+    CLOCK[0] += app.LOOK_MS
     a.update(app.LOOK_MS)
 
 
@@ -138,4 +144,57 @@ a._enter()
 assert a.path == "/sdcard_6_2"
 a._load("/")
 assert names(a) == ["apps", "boot.py"]
+
+# the cards' names
+NAMES = {"/sdcard_6_1": "PHOTOS"}
+HERE[:] = ["/sdcard_6_1", "/sdcard_5"]
+SIZE["/sdcard_5"] = 8000 * MB
+label.device = lambda path, apps: path
+label.read = lambda dev: NAMES.get(dev, "")
+a = app.FileExplorer()
+assert names(a) == ["Flash", "sdcard_5", "sdcard_6_1"] and a.labels == {"/sdcard_6_1": "PHOTOS"}
+ROWS = []
+app.ui.__dict__.update(ACCENT=1, MUTED=2, TEXT=3, DIM=(0, 0, 0), FOLDER=4, WARN=5, tiny_font_size=9,
+                       chip=lambda *x: None, card=lambda *x: None,
+                       text=lambda ctx, t, *x, **k: ROWS.append(t), marquee=lambda ctx, t, *x: ROWS.append(t))
+ctx = types.SimpleNamespace(rgb=lambda *x: types.SimpleNamespace(rectangle=lambda *y: types.SimpleNamespace(fill=int)))
+a._draw_browse(ctx)
+assert "sdcard_6_1  PHOTOS" in ROWS and "sdcard_5" in ROWS, ROWS
+a._goto(2)
+a._info(a._selected())
+assert a.info_lines[:3] == ["sdcard_6_1", "PHOTOS", "/sdcard_6_1"], a.info_lines
+a._close_menu()
+NAMES["/sdcard_6_1"] = "HOLIDAY"                              # renamed on a computer: USB Drive was in front
+CLOCK[0] += 60000
+wait(a)
+assert a.labels["/sdcard_6_1"] == "HOLIDAY" and a._selected()[0] == "sdcard_6_1"
+del STATS[:]
+wait(a)
+assert not STATS                                              # and then not again and again
+
+ASKED = []
+a.ask_text = lambda prompt, initial, done: ASKED.append((prompt, initial, done))
+
+
+def rename(path, text, apps):
+    if text == "bad.":
+        raise ValueError("Letters, digits, - and _")
+    NAMES[path] = text.upper()
+    return NAMES[path]
+
+
+label.rename = rename
+a._item_menu()
+assert [i[0] for i in a.menu_items] == ["Open", "Name card", "Info"]
+a.menu_items[1][1]()
+assert ASKED[-1][:2] == ("Card name", "HOLIDAY")
+ASKED[-1][2]("bad.")
+assert a._toast.startswith("Letters") and a.labels["/sdcard_6_1"] == "HOLIDAY"
+ASKED[-1][2]("music")
+assert a.labels["/sdcard_6_1"] == "MUSIC" and a._toast == "Named MUSIC" and a._selected()[0] == "sdcard_6_1"
+ASKED[-1][2]("")
+assert "/sdcard_6_1" not in a.labels and a._toast == "Name removed"
+a._goto(0)
+a._item_menu()
+assert [i[0] for i in a.menu_items] == ["Open", "Info"]       # the badge itself has no name
 print("ok storages")

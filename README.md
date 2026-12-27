@@ -43,10 +43,16 @@ next name starting with it).
 - Storages are the badge flash and any mount of 256 KB or more, so the SD card (`/sdcard`) shows
   up and the tiny hexpansion EEPROM mounts do not. The names come from the SD hexpansion's driver, such as `sdcard_6_1` for port 6, card 1. Cards are
   listed beside Flash, not as folders in it, and the list follows them as they come and go.
+- **Card names:** a card's volume label, the name a computer gives it, is shown beside it, such as
+  `sdcard_6_1  PHOTOS`. To name a card on the badge, highlight it, press RIGHT and choose **Name card**:
+  up to 11 letters, digits, spaces, `-` or `_`. An empty name takes it away. Files are not touched, but the
+  card is unmounted for a moment, so close any app that is writing to it first. Folders keep using the
+  `sdcard_...` path. It needs a hexpansion driver that keeps its card where other apps can find it, as the
+  [Tildagon SD driver](https://github.com/Corteil/tildagon-sd-driver) does; the Dual's first driver doesn't.
 
 ## Tests
 
-On a computer: `python3 tests/test_storages.py`.
+On a computer: `python3 tests/test_storages.py` and `python3 tests/test_label.py` (needs dosfstools).
 
 ## Files
 
@@ -54,12 +60,13 @@ On a computer: `python3 tests/test_storages.py`.
   and delete are generators that report progress.
 - `app.py` - the app: browsing, menus, jobs, viewer, text entry (the firmware's own, which a
   USB keyboard can type into).
+- `label.py` - reads and writes a card's volume label in its FAT.
 - `ui.py` - drawing helpers for the round screen; text is shortened to the width of the screen at
   its height.
 
 ## Install
 
-Copy `__init__.py app.py fs.py ui.py tildagon.toml metadata.json` to `/apps/file_explorer/` on the
+Copy `__init__.py app.py fs.py label.py ui.py tildagon.toml metadata.json` to `/apps/file_explorer/` on the
 badge, e.g. with `mpremote fs cp`, then restart the badge.
 
 License: MIT
