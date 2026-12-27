@@ -41,7 +41,12 @@ next name starting with it).
 - **Long names** are shortened with `..`; the highlighted one scrolls to its end and back.
 - **Viewing:** text files show the first 4 KB wrapped to the screen; anything else shows as hex.
 - Storages are the badge flash and any mount of 256 KB or more, so the SD card (`/sdcard`) shows
-  up and the tiny hexpansion EEPROM mounts do not.
+  up and the tiny hexpansion EEPROM mounts do not. The names come from the SD hexpansion's driver, such as `sdcard_6_1` for port 6, card 1. Cards are
+  listed beside Flash, not as folders in it, and the list follows them as they come and go.
+
+## Tests
+
+On a computer: `python3 tests/test_storages.py`.
 
 ## Files
 

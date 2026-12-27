@@ -44,6 +44,7 @@ ROW_Y0 = -50
 TOAST_MS = 2500
 HOLD_MS = 400      # how long UP/DOWN is held before it repeats
 REPEAT_MS = 70
+LOOK_MS = 500      # how often to look for a card that was mounted or removed
 JOB_SLICE_MS = 40  # how long a copy/delete works per frame before drawing again
 VIEW_LINES = 6
 HEX_BYTES = 6      # bytes per hex line
@@ -61,6 +62,8 @@ class FileExplorer(app.App):
         self.cur = 0
         self.top = 0
         self.stores = None        # cached fs.storages(): the flash's statvfs is slow
+        self.mounted = None       # fs.mounts() when that was read
+        self._look_ms = 0
         self.clipboard = None     # (path, "copy" | "cut")
         self.menu_title = ""
         self.menu_items = []      # (label, function)
@@ -135,15 +138,41 @@ class FileExplorer(app.App):
 
     # --- browsing ---
 
+    def _storages(self, refresh=False):
+        """The storages. Read again when a card came or went, but without the flash then."""
+        now = fs.mounts()
+        if self.stores is None or refresh:
+            self.stores = fs.storages()
+        elif now != self.mounted:
+            self.stores = fs.storages([s for s in self.stores if s[1] == "/"])
+        self.mounted = now
+        return self.stores
+
+    def _look_for_cards(self):
+        """Cards can come and go while this is open: the SD drivers mount them by themselves,
+        and USB Drive takes them away for a while."""
+        if fs.mounts() == self.mounted:
+            return
+        e = self._selected()
+        self._storages()
+        if self.apps_view:
+            self._load(None)
+        elif self.path in (None, "/"):
+            self._load(self.path, select=e[0] if e else None)
+        elif not fs.exists(self.path):
+            self._load(None)
+            self.note("Card removed")
+
     def _load(self, path, select=None, refresh=False):
         """Show a folder (or the storage list for None). Returns False if it can't be read."""
         try:
             if path is None:
-                if self.stores is None or refresh:
-                    self.stores = fs.storages()
-                entries = [(label, p, True, total) for label, p, total, _free in self.stores]
+                entries = [(label, p, True, total) for label, p, total, _free in self._storages(refresh)]
             else:
                 entries = [(n, fs.join(path, n), d, s) for n, d, s in fs.listdir(path)]
+                if path == "/":      # the cards are beside the flash in the list, not in it
+                    cards = [s[1] for s in self._storages()]
+                    entries = [e for e in entries if e[1] not in cards]
         except OSError:
             self.note("Cannot read folder")
             return False
@@ -183,9 +212,7 @@ class FileExplorer(app.App):
 
     def _load_apps(self):
         """Launcher list: every app folder on a non-flash storage (top level or in apps/)."""
-        if self.stores is None:
-            self.stores = fs.storages()
-        found = fs.find_apps([p for _label, p, _total, _free in self.stores if p != "/"])
+        found = fs.find_apps([p for _label, p, _total, _free in self._storages() if p != "/"])
         if not found:
             self.note("No apps on SD card")
             return
@@ -332,9 +359,7 @@ class FileExplorer(app.App):
         """The menu item that moves the app in folder to the SD card or onto the badge."""
         if folder == MY_FOLDER:
             return None
-        if self.stores is None:
-            self.stores = fs.storages()
-        sd = [p for _label, p, _total, _free in self.stores if p != "/"]
+        sd = [p for _label, p, _total, _free in self._storages() if p != "/"]
         target = fs.app_move_target(folder, sd[0] if sd else None)
         if target is None:
             return None
@@ -482,7 +507,7 @@ class FileExplorer(app.App):
         try:
             v = fs.free_space(self.path)
             mount = fs.mount_of(self.path)
-            total = [s for s in (self.stores or fs.storages()) if s[1] == mount][0][2]
+            total = [s for s in self._storages() if s[1] == mount][0][2]
             self._show_info([("Flash" if mount == "/" else mount[1:]), "Size " + fs.human(total), "Free " + fs.human(v)])
         except (OSError, IndexError):
             self._close_menu()
@@ -583,6 +608,10 @@ class FileExplorer(app.App):
             self._scroll_ms += delta
         if self._tdlg is not None:   # the dialog owns the buttons
             return
+        self._look_ms += delta
+        if self._look_ms >= LOOK_MS and self.mode == "browse":
+            self._look_ms = 0
+            self._look_for_cards()
         b = self.buttons
         cancel = b.pressed(BUTTON_TYPES["CANCEL"])
         if self.mode == "job":

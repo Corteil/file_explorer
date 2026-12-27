@@ -142,12 +142,14 @@ def mount_of(path):
     return "/"
 
 
-def storages():
+def storages(known=()):
     """[(label, path, total, free)] for the flash and every real storage mount. Slow on the
-    badge's own flash (statvfs takes ~0.7 s), so callers cache it."""
-    out = []
-    for p in sorted(mounts(), key=len):
-        if p != "/" and p.count("/") != 1:
+    badge's own flash (statvfs takes ~0.7 s), so callers cache it. Entries in known are
+    used as they are."""
+    out = list(known)
+    have = [s[1] for s in out]
+    for p in sorted(mounts(), key=lambda p: (p != "/", p)):
+        if p in have or (p != "/" and p.count("/") != 1):
             continue
         try:
             v = os.statvfs(p)
