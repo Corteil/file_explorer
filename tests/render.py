@@ -70,7 +70,7 @@ def check(name, c):
     for i, (x0, y0, x1, y1, s) in enumerate(c.boxes):
         if max(math.hypot(x, y) for x in (x0, x1) for y in (y0, y1)) > MOST:
             out.append("%s: %r leaves the screen" % (name, s))
-        if ".." in s and not s.endswith(".jpg"):     # a long file name may be, but keeps its end
+        if ".." in s and not s.endswith((".jpg", "ing..", "free..")):     # a long file name may be, but keeps its end
             out.append("%s: %r was shortened" % (name, s))
         for b in c.boxes[:i]:
             if x0 < b[2] and b[0] < x1 and y0 < b[3] and b[1] < y1:
@@ -85,7 +85,7 @@ def screens(keyboard):
     t.HERE[:] = ["/sdcard_5", "/sdcard_6_1"]
     fs.find_app = lambda p: p if p.endswith("_app") else None
     fs.free_space = lambda p: 28 << 30
-    fs._twice, fs.exists, fs.listdir = False, lambda p: True, t.listdir
+    fs._missed, fs.exists, fs.listdir = 0, lambda p: True, t.listdir
     a = app.FileExplorer()
     a.draw_overlays = lambda ctx: None
     a.inputs.keyboard = keyboard
@@ -93,6 +93,7 @@ def screens(keyboard):
     def shot(name):
         c = Ctx(); a.draw(c); return name, c
     yield shot("first-badge")
+    fs._missed = None; yield shot("first-counting"); a._info(a._selected()); yield shot("badge-info"); a._close_menu(); fs._missed = 0
     a._goto(2); yield shot("first")
     a._folder_menu(); yield shot("first-menu"); a._close_menu()
     a._item_menu(); yield shot("card-menu"); a._close_menu()

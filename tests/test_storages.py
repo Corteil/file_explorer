@@ -66,7 +66,8 @@ def listdir(p):
     return [("music", True, 0), ("a.txt", False, 5)]
 
 
-fs._twice = False                                             # tried by itself, at the end
+fs._missed = 0                                                # tried by itself, at the end
+fs.recount = lambda: None
 fs.vfs = types.SimpleNamespace(mount=lambda: [(None, p) for p in HERE])
 fs.os = types.SimpleNamespace(statvfs=statvfs)
 fs.listdir = listdir
@@ -324,17 +325,40 @@ fs.listdir = lambda p: TREE[p]
 def badge(free, counts):
     """free: blocks that are really free. counts: how many are taken off for an empty folder."""
     tried = []
-    fs._twice = None
+    fs._missed = None
     fs.exists = lambda p: False
     fs.os = types.SimpleNamespace(
         statvfs=lambda p: (4096, 4096, 784, free - (counts - 2) * 4 - counts * len(tried)),
         mkdir=tried.append, rmdir=tried.remove)
-    out = fs._free("/", fs.os.statvfs("/"))
+    for _ in fs.count():
+        pass
+    out = fs.free_space("/")
     assert not tried                                          # the empty folder is gone again
     return out // 4096
 
 
-assert badge(60, 4) == 60 and fs._twice                       # 4 folders: not the card, nor what is on it
-assert badge(3, 4) == 3 and fs._twice                         # it said less than none
-assert badge(60, 2) == 60 and not fs._twice                   # a firmware that counts them once
+assert badge(60, 4) == 60 and fs.missed()                      # 4 folders: not the card, nor what is on it
+assert badge(3, 4) == 3 and fs.missed()                         # it said less than none
+assert badge(60, 2) == 60 and fs.missed() == 0                   # a firmware that counts them once
+
+# the app counts only while the badge's free space is on the screen, and not while buttons are pressed
+fs._missed = None
+HERE[:] = ["/sdcard"]
+SIZE["/"] = 3 * MB
+fresh()
+assert fs.missed() is None and "counting" in a._detail(), a._detail()
+press("D")
+for _ in range(20):
+    a.update(80)
+assert fs.missed() is None and "counting" not in a._detail()  # looking at a card
+press("A")
+for _ in range(40):
+    a.update(80)
+assert fs.missed() == 0 and a._detail().endswith("free of 3 MB"), (fs.missed(), a._detail())
+fs._missed = None
+press("B", "D", "C")
+assert a.info_rows[1] == ("Free", "Counting..")
+for _ in range(40):
+    a.update(80)
+assert a.info_rows[1][1] != "Counting..", a.info_rows
 print("ok free space")

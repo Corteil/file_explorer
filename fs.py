@@ -158,54 +158,64 @@ def storages(known=()):
         total = v[1] * v[2]
         if p != "/" and total < MIN_STORAGE:
             continue
-        out.append(("Flash" if p == "/" else p[1:], p, total, _free(p, v)))
+        out.append(("Flash" if p == "/" else p[1:], p, total, v[1] * v[3]))
     return out
+
+
+TRY = "/file_explorer.try"
+_missed = None   # bytes free on the badge that statvfs leaves out, once they are counted
+
+
+def missed():
+    return _missed
+
+
+def recount():
+    """Folders came or went on the badge: count again when it is next needed."""
+    global _missed
+    _missed = None
 
 
 def free_space(path):
     mount = mount_of(path)
-    return _free(mount, os.statvfs(mount))
+    v = os.statvfs(mount)
+    return max(0, v[1] * v[3] + ((_missed or 0) if mount == "/" else 0))
 
 
-_twice = None    # whether the badge counts each folder's space twice, once that is known
-TRY = "/file_explorer.try"
-
-
-def _free(mount, v):
-    """Bytes free, from statvfs's v.
+def count():
+    """Generator: works out missed(), one folder at a time: it takes the badge about 7 s in all.
 
     A folder takes two blocks of the badge's own storage, but MicroPython's statvfs counts them
     twice, so a badge with 48 folders seems to have 384 KB less than it has, or less than none.
     Making an empty folder shows whether it does."""
-    global _twice
-    if mount != "/":
-        return v[1] * v[3]
-    if _twice is None:
-        if v[3] < 0:
-            _twice = True
-        else:
+    global _missed
+    v = os.statvfs("/")
+    yield
+    twice = v[3] < 0
+    if not twice:
+        try:
+            if exists(TRY):        # the power went the last time
+                os.rmdir(TRY)
+                v = os.statvfs("/")
+            os.mkdir(TRY)
             try:
-                if exists(TRY):        # the power went the last time
-                    os.rmdir(TRY)
-                    v = os.statvfs("/")
-                os.mkdir(TRY)
-                try:
-                    _twice = v[3] - os.statvfs("/")[3] == 4
-                finally:
-                    os.rmdir(TRY)
-            except OSError:            # no room even for that
-                pass
-    return max(0, v[1] * (v[3] + (2 * _folders("/", mounts()) if _twice else 0)))
-
-
-def _folders(path, skip):
-    """How many folders are in path, at any depth. skip: other storages, that only show up there."""
-    n = 0
-    for name, d, _size in listdir(path):
-        p = join(path, name)
-        if d and p not in skip:
-            n += 1 + _folders(p, skip)
-    return n
+                twice = v[3] - os.statvfs("/")[3] == 4
+            finally:
+                os.rmdir(TRY)
+        except OSError:            # no room even for that
+            pass
+    folders, look, skip = 0, ["/"] if twice else [], mounts()
+    while look:
+        yield
+        path = look.pop()
+        try:
+            inside = [join(path, name) for name, d, _size in listdir(path) if d]
+        except OSError:            # it was deleted meanwhile
+            continue
+        inside = [p for p in inside if p not in skip]     # other storages only show up there
+        folders += len(inside)
+        look += inside
+    _missed = 2 * v[1] * folders
 
 
 def copy_buffer():
@@ -349,6 +359,10 @@ def copy(src, dst):
     where = dst if exists(parent(dst)) else "/"
     try:
         free = free_space(where)
+        if total + SPACE_MARGIN > free and _missed is None and mount_of(where) == "/":
+            for _ in count():      # there may be more than it says
+                yield 0, max(total, 1)
+            free = free_space(where)
     except OSError:
         free = None
     if free is not None and total + SPACE_MARGIN > free:

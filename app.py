@@ -51,6 +51,7 @@ MENU_Y = (-61, -33, -5, 23, 51)
 VIEW_Y = -66
 NOTE_MS = 2500
 AWAY_MS = 1500     # this long without an update: another app was in front
+QUIET_MS = 600     # no buttons for this long: time to count the badge's free space
 LOOK_MS = 500      # how often to look for a card that was mounted or removed
 JOB_SLICE_MS = 40  # how long a copy/delete works per frame before drawing again
 VIEW_LINES = 6
@@ -73,6 +74,8 @@ class FileExplorer(app.App):
         self.mounted = None       # fs.mounts() when that was read
         self.labels = {}          # storage path -> the card's name, if it has one
         self.titles = {}          # storage path -> what to call it: "Badge", "PHOTOS (6_1)"
+        self._counting = None     # fs.count(), while it is at work
+        self._quiet_ms = 0
         self._look_ms = 0
         self._updated = time.ticks_ms()
         self.clipboard = None     # (path, "copy" | "cut")
@@ -93,6 +96,7 @@ class FileExplorer(app.App):
         self.view_pos = 0
         self.view_size = 0
         self.info_title, self.info_rows = "", []
+        self.info_path = None     # the storage it is about
         self._scroll_ms = 0       # how long the highlighted row has been highlighted
         self._scroll_key = None
         self._note, self._note_colour, self._note_ms = "", "TEXT", 0
@@ -279,6 +283,33 @@ class FileExplorer(app.App):
             self._load(None, select=self.path)
         else:
             self._load(fs.parent(self.path), select=fs.basename(self.path))
+
+    def _free(self, path):
+        """What is free, in words. The badge's own has to be counted first."""
+        if path == "/" and fs.missed() is None:
+            return None
+        for _label, p, _total, free in self.stores:
+            if p == path:
+                return fs.human(max(0, free + (fs.missed() if p == "/" else 0)))
+        return "?"
+
+    def _count_free(self):
+        """A little of the counting, while the badge's free space is on the screen."""
+        if self.mode == "info":
+            wanted = self.info_path == "/"
+        else:
+            e = self._selected()
+            wanted = self.mode == "browse" and self.path is None and e and e[1] == "/"
+        if not wanted or fs.missed() is not None:
+            return
+        if self._counting is None:
+            self._counting = fs.count()
+        try:
+            next(self._counting)
+        except (StopIteration, OSError):
+            self._counting = None
+            if self.mode == "info" and fs.missed() is not None:
+                self._storage_info("/")
 
     def _reload(self, select=None):
         if self.apps_view:
@@ -573,19 +604,16 @@ class FileExplorer(app.App):
 
     def _storage_info(self, path=None):
         mount = fs.mount_of(path or self.path)
-        for _label, p, total, free in self._storages():
+        for _label, p, total, _free in self._storages(path is None):
             if p == mount:
-                try:
-                    free = fs.free_space(mount)
-                except OSError:
-                    pass
-                self._show_info(self.titles[p], [("Size", fs.human(total)), ("Free", fs.human(free)), ("Path", p)])
+                self._show_info(self.titles[p], [("Size", fs.human(total)), ("Free", self._free(p) or "Counting.."), ("Path", p)])
+                self.info_path = p
                 return
         self._close_menu()
         self.note("The card has gone", "WARN")
 
     def _show_info(self, title, rows):
-        self.info_title, self.info_rows, self.mode = title, rows, "info"
+        self.info_title, self.info_rows, self.info_path, self.mode = title, rows, None, "info"
         self.inputs.flush()
 
     # --- jobs (copy, move, delete) ---
@@ -596,7 +624,8 @@ class FileExplorer(app.App):
         self.inputs.flush()
 
     def _end_job(self, ok):
-        self.job = None
+        self.job = self._counting = self.stores = None     # what is free has changed
+        fs.recount()
         self.mode = "browse"
         self.inputs.flush()
         if ok and self.job_then:
@@ -699,6 +728,9 @@ class FileExplorer(app.App):
             else:
                 self._run_job()
             return
+        self._quiet_ms = 0 if keys else self._quiet_ms + delta
+        if self._quiet_ms > QUIET_MS:
+            self._count_free()
         for key in keys:
             page = (self.mode, self.path, self.menu_title)
             self._key(key)
@@ -825,8 +857,8 @@ class FileExplorer(app.App):
     def _detail(self):
         _name, full, is_dir, size = self.entries[self.cur]
         if self.path is None:
-            free = [s[3] for s in self.stores if s[1] == full]
-            return "%s free of %s" % (fs.human(free[0]) if free else "?", fs.human(size))
+            free = self._free(full)
+            return "%s free of %s" % (free, fs.human(size)) if free else "%s, counting free.." % fs.human(size)
         if self.apps_view:
             return "On " + self._place(fs.parent(full))
         return "Folder" if is_dir else fs.human(size)
