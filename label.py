@@ -1,6 +1,6 @@
 """An SD card's name: the volume label computers show, kept in the card's top folder.
 MicroPython can't get at it, so the FAT is read here, block by block. This file is the same in
-File Explorer and USB Drive."""
+every app that uses it: change it in tildagon-app-kit/shared, then copy it."""
 import vfs
 
 SD_PREFIX = "/sdcard"

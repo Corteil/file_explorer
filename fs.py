@@ -44,11 +44,11 @@ def basename(path):
 
 
 def human(n):
-    if n >= 1 << 20:
-        return "%.1f MB" % (n / (1 << 20))
-    if n >= 1 << 10:
-        return "%.1f KB" % (n / (1 << 10))
-    return "%d B" % n
+    for size, unit in ((1 << 30, "GB"), (1 << 20, "MB"), (1 << 10, "KB")):
+        if n >= size:
+            n = n * 10 // size
+            return "%d.%d %s" % (n // 10, n % 10, unit) if n < 100 and n % 10 else "%d %s" % (n // 10, unit)
+    return "%d bytes" % n if n != 1 else "1 byte"
 
 
 def exists(path):
@@ -117,7 +117,7 @@ def app_move_target(folder, sd):
     apps/ folder of the storage sd, or None if it can't go either way."""
     name = basename(folder)
     if is_installed_app(folder):
-        return ("Move to SD", join(join(sd, "apps"), name)) if sd else None
+        return ("Move to card", join(join(sd, "apps"), name)) if sd else None
     if mount_of(folder) != "/":
         return "Move to badge", join("/apps", name)
     return None
@@ -162,9 +162,60 @@ def storages(known=()):
     return out
 
 
+TRY = "/file_explorer.try"
+_missed = None   # bytes free on the badge that statvfs leaves out, once they are counted
+
+
+def missed():
+    return _missed
+
+
+def recount():
+    """Folders came or went on the badge: count again when it is next needed."""
+    global _missed
+    _missed = None
+
+
 def free_space(path):
-    v = os.statvfs(mount_of(path))
-    return v[1] * v[3]
+    mount = mount_of(path)
+    v = os.statvfs(mount)
+    return max(0, v[1] * v[3] + ((_missed or 0) if mount == "/" else 0))
+
+
+def count():
+    """Generator: works out missed(), one folder at a time: it takes the badge about 7 s in all.
+
+    A folder takes two blocks of the badge's own storage, but MicroPython's statvfs counts them
+    twice, so a badge with 48 folders seems to have 384 KB less than it has, or less than none.
+    Making an empty folder shows whether it does."""
+    global _missed
+    v = os.statvfs("/")
+    yield
+    twice = v[3] < 0
+    if not twice:
+        try:
+            if exists(TRY):        # the power went the last time
+                os.rmdir(TRY)
+                v = os.statvfs("/")
+            os.mkdir(TRY)
+            try:
+                twice = v[3] - os.statvfs("/")[3] == 4
+            finally:
+                os.rmdir(TRY)
+        except OSError:            # no room even for that
+            pass
+    folders, look, skip = 0, ["/"] if twice else [], mounts()
+    while look:
+        yield
+        path = look.pop()
+        try:
+            inside = [join(path, name) for name, d, _size in listdir(path) if d]
+        except OSError:            # it was deleted meanwhile
+            continue
+        inside = [p for p in inside if p not in skip]     # other storages only show up there
+        folders += len(inside)
+        look += inside
+    _missed = 2 * v[1] * folders
 
 
 def copy_buffer():
@@ -181,10 +232,8 @@ def copy_buffer():
     return bytearray(CHUNK)
 
 
-def no_space(path, need, free):
-    where = mount_of(path)
-    name = "Flash" if where == "/" else where[1:]
-    return FSError("%s: needs %s, %s free" % (name, human(need), human(free)))
+def no_space(need, free):
+    return FSError("Not enough room. It needs %s, and %s is free" % (human(need), human(free)))
 
 
 # --- listing ---
@@ -310,10 +359,14 @@ def copy(src, dst):
     where = dst if exists(parent(dst)) else "/"
     try:
         free = free_space(where)
+        if total + SPACE_MARGIN > free and _missed is None and mount_of(where) == "/":
+            for _ in count():      # there may be more than it says
+                yield 0, max(total, 1)
+            free = free_space(where)
     except OSError:
         free = None
     if free is not None and total + SPACE_MARGIN > free:
-        raise no_space(where, total + SPACE_MARGIN, free)
+        raise no_space(total + SPACE_MARGIN, free)
     buf = copy_buffer()
     mv = memoryview(buf)
     done = 0
@@ -374,17 +427,3 @@ def sniff(path, limit=4096):
         return True, str(data, "utf-8")
     except Exception:
         return False, ""
-
-
-def wrap(text, width):
-    """Split text into lines of at most width characters."""
-    lines = []
-    for raw in text.replace("\r", "").split("\n"):
-        raw = raw.replace("\t", "    ")
-        while len(raw) > width:
-            cut = raw.rfind(" ", 0, width)
-            cut = cut if cut > width // 2 else width
-            lines.append(raw[:cut])
-            raw = raw[cut:].lstrip(" ") if cut != width else raw[cut:]
-        lines.append(raw)
-    return lines
