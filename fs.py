@@ -158,13 +158,54 @@ def storages(known=()):
         total = v[1] * v[2]
         if p != "/" and total < MIN_STORAGE:
             continue
-        out.append(("Flash" if p == "/" else p[1:], p, total, v[1] * v[3]))
+        out.append(("Flash" if p == "/" else p[1:], p, total, _free(p, v)))
     return out
 
 
 def free_space(path):
-    v = os.statvfs(mount_of(path))
-    return v[1] * v[3]
+    mount = mount_of(path)
+    return _free(mount, os.statvfs(mount))
+
+
+_twice = None    # whether the badge counts each folder's space twice, once that is known
+TRY = "/file_explorer.try"
+
+
+def _free(mount, v):
+    """Bytes free, from statvfs's v.
+
+    A folder takes two blocks of the badge's own storage, but MicroPython's statvfs counts them
+    twice, so a badge with 48 folders seems to have 384 KB less than it has, or less than none.
+    Making an empty folder shows whether it does."""
+    global _twice
+    if mount != "/":
+        return v[1] * v[3]
+    if _twice is None:
+        if v[3] < 0:
+            _twice = True
+        else:
+            try:
+                if exists(TRY):        # the power went the last time
+                    os.rmdir(TRY)
+                    v = os.statvfs("/")
+                os.mkdir(TRY)
+                try:
+                    _twice = v[3] - os.statvfs("/")[3] == 4
+                finally:
+                    os.rmdir(TRY)
+            except OSError:            # no room even for that
+                pass
+    return max(0, v[1] * (v[3] + (2 * _folders("/", mounts()) if _twice else 0)))
+
+
+def _folders(path, skip):
+    """How many folders are in path, at any depth. skip: other storages, that only show up there."""
+    n = 0
+    for name, d, _size in listdir(path):
+        p = join(path, name)
+        if d and p not in skip:
+            n += 1 + _folders(p, skip)
+    return n
 
 
 def copy_buffer():

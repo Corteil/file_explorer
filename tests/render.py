@@ -85,6 +85,7 @@ def screens(keyboard):
     t.HERE[:] = ["/sdcard_5", "/sdcard_6_1"]
     fs.find_app = lambda p: p if p.endswith("_app") else None
     fs.free_space = lambda p: 28 << 30
+    fs._twice, fs.exists, fs.listdir = False, lambda p: True, t.listdir
     a = app.FileExplorer()
     a.draw_overlays = lambda ctx: None
     a.inputs.keyboard = keyboard

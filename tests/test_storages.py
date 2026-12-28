@@ -66,6 +66,7 @@ def listdir(p):
     return [("music", True, 0), ("a.txt", False, 5)]
 
 
+fs._twice = False                                             # tried by itself, at the end
 fs.vfs = types.SimpleNamespace(mount=lambda: [(None, p) for p in HERE])
 fs.os = types.SimpleNamespace(statvfs=statvfs)
 fs.listdir = listdir
@@ -312,3 +313,28 @@ assert "".join(a._wrap(six, "x" * 999, 60)) == "x" * 999
 assert [fs.human(n) for n in (1, 512, 1536, 270 << 10, 1843200, 28 << 30, 1 << 20)] == \
     ["1 byte", "512 bytes", "1.5 KB", "270 KB", "1.7 MB", "28 GB", "1 MB"], [fs.human(n) for n in (1, 512, 1536, 270 << 10, 1843200, 28 << 30, 1 << 20)]
 print("ok text")
+
+# the badge counts each folder's space twice, so it can seem to have less than nothing free
+TREE = {"/": [("apps", True, 0), ("sdcard", True, 0), ("a.txt", False, 5)], "/apps": [("x", True, 0), ("y", True, 0)],
+        "/apps/x": [("z", True, 0)], "/apps/y": [], "/apps/x/z": [], "/sdcard": [("many", True, 0)] * 50}
+HERE[:] = ["/sdcard"]
+fs.listdir = lambda p: TREE[p]
+
+
+def badge(free, counts):
+    """free: blocks that are really free. counts: how many are taken off for an empty folder."""
+    tried = []
+    fs._twice = None
+    fs.exists = lambda p: False
+    fs.os = types.SimpleNamespace(
+        statvfs=lambda p: (4096, 4096, 784, free - (counts - 2) * 4 - counts * len(tried)),
+        mkdir=tried.append, rmdir=tried.remove)
+    out = fs._free("/", fs.os.statvfs("/"))
+    assert not tried                                          # the empty folder is gone again
+    return out // 4096
+
+
+assert badge(60, 4) == 60 and fs._twice                       # 4 folders: not the card, nor what is on it
+assert badge(3, 4) == 3 and fs._twice                         # it said less than none
+assert badge(60, 2) == 60 and not fs._twice                   # a firmware that counts them once
+print("ok free space")
