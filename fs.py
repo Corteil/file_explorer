@@ -44,11 +44,11 @@ def basename(path):
 
 
 def human(n):
-    if n >= 1 << 20:
-        return "%.1f MB" % (n / (1 << 20))
-    if n >= 1 << 10:
-        return "%.1f KB" % (n / (1 << 10))
-    return "%d B" % n
+    for size, unit in ((1 << 30, "GB"), (1 << 20, "MB"), (1 << 10, "KB")):
+        if n >= size:
+            n = n * 10 // size
+            return "%d.%d %s" % (n // 10, n % 10, unit) if n < 100 and n % 10 else "%d %s" % (n // 10, unit)
+    return "%d bytes" % n if n != 1 else "1 byte"
 
 
 def exists(path):
@@ -117,7 +117,7 @@ def app_move_target(folder, sd):
     apps/ folder of the storage sd, or None if it can't go either way."""
     name = basename(folder)
     if is_installed_app(folder):
-        return ("Move to SD", join(join(sd, "apps"), name)) if sd else None
+        return ("Move to card", join(join(sd, "apps"), name)) if sd else None
     if mount_of(folder) != "/":
         return "Move to badge", join("/apps", name)
     return None
@@ -181,10 +181,8 @@ def copy_buffer():
     return bytearray(CHUNK)
 
 
-def no_space(path, need, free):
-    where = mount_of(path)
-    name = "Flash" if where == "/" else where[1:]
-    return FSError("%s: needs %s, %s free" % (name, human(need), human(free)))
+def no_space(need, free):
+    return FSError("Not enough room. It needs %s, and %s is free" % (human(need), human(free)))
 
 
 # --- listing ---
@@ -313,7 +311,7 @@ def copy(src, dst):
     except OSError:
         free = None
     if free is not None and total + SPACE_MARGIN > free:
-        raise no_space(where, total + SPACE_MARGIN, free)
+        raise no_space(total + SPACE_MARGIN, free)
     buf = copy_buffer()
     mv = memoryview(buf)
     done = 0
@@ -374,17 +372,3 @@ def sniff(path, limit=4096):
         return True, str(data, "utf-8")
     except Exception:
         return False, ""
-
-
-def wrap(text, width):
-    """Split text into lines of at most width characters."""
-    lines = []
-    for raw in text.replace("\r", "").split("\n"):
-        raw = raw.replace("\t", "    ")
-        while len(raw) > width:
-            cut = raw.rfind(" ", 0, width)
-            cut = cut if cut > width // 2 else width
-            lines.append(raw[:cut])
-            raw = raw[cut:].lstrip(" ") if cut != width else raw[cut:]
-        lines.append(raw)
-    return lines
